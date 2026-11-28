@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code Runner</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: #111;
+      color: #eee;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+    }
+
+    #status {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      box-sizing: border-box;
+      text-align: center;
+      font-size: 15px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: #111;
+      z-index: 2;
+    }
+
+    #frame {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #fff;
+      z-index: 1;
+    }
+
+    #bar {
+      position: fixed;
+      right: 14px;
+      top: 14px;
+      z-index: 3;
+      display: flex;
+      gap: 8px;
+      background: rgba(0,0,0,.55);
+      padding: 8px;
+      border-radius: 10px;
+      backdrop-filter: blur(8px);
+    }
+
+    #bar button {
+      border: 0;
+      border-radius: 8px;
+      padding: 7px 10px;
+      cursor: pointer;
+      background: rgba(255,255,255,.12);
+      color: #fff;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    #bar button:hover {
+      background: rgba(255,255,255,.2);
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="status">Ожидание проекта от чата…</div>
+
+  <iframe
+    id="frame"
+    hidden
+    sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock allow-orientation-lock"
+  ></iframe>
+
+  <div id="bar" hidden>
+    <button id="reload" type="button">Перезапустить</button>
+    <button id="close" type="button">Закрыть</button>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const status = document.getElementById('status');
+      const frame = document.getElementById('frame');
+      const bar = document.getElementById('bar');
+      const reloadBtn = document.getElementById('reload');
+      const closeBtn = document.getElementById('close');
+
+      const hashMatch = location.hash.match(/qx-run-([^&#]+)/);
+      const runId = hashMatch ? hashMatch[1] : null;
+
+      let lastProject = null;
+
+      const DEFAULT_ALLOWED = [
+        'https://chat.qwen.ai',
+        'https://qwen.ai',
+        'https://www.qwen.com',
+        'https://chat.deepseek.com',
+        'https://deepseek.com',
+        'http://localhost:3000',
+        'http://127.0.0.1:3000'
+      ];
+
+      function allowedList() {
+        try {
+          const raw = localStorage.getItem('qxRunnerAllowedOrigins');
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (Array.isArray(parsed)) return parsed;
+        } catch (_) {}
+        return DEFAULT_ALLOWED.slice();
+      }
+
+      function saveAllowedList(list) {
+        try {
+          localStorage.setItem('qxRunnerAllowedOrigins', JSON.stringify(list));
+        } catch (_) {}
+      }
+
+      function isAllowed(origin) {
+        const list = allowedList();
+        if (list.includes('*')) return true;
+        if (origin === location.origin) return true;
+        return list.includes(origin);
+      }
+
+      function allowOrigin(origin) {
+        const list = allowedList();
+        if (!list.includes(origin)) {
+          list.push(origin);
+          saveAllowedList(list);
+        }
+      }
+
+      function showStatus(text) {
+        status.textContent = text;
+        status.hidden = false;
+        frame.hidden = true;
+        bar.hidden = true;
+      }
+
+      function showFrame() {
+        status.hidden = true;
+        frame.hidden = false;
+        bar.hidden = false;
+      }
+
+      function postReady() {
+        if (!runId || !window.opener) return;
+
+        try {
+          window.opener.postMessage(
+            {
+              qxRunner: true,
+              type: 'ready',
+              id: runId
+            },
+            '*'
+          );
+        } catch (_) {}
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function normalizeFiles(project) {
+        if (project && project.files && typeof project.files === 'object') {
+          return { ...project.files };
+        }
+
+        if (project && typeof project.code === 'string') {
+          const name = project.filename || 'index.html';
+          return { [name]: project.code };
+        }
+
+        return {};
+      }
+
+      function guessMime(path) {
+        const ext = String(path || '').toLowerCase().split('.').pop();
+        const map = {
+          js: 'text/javascript',
+          mjs: 'text/javascript',
+          cjs: 'text/javascript',
+          css: 'text/css',
+          html: 'text/html',
+          htm: 'text/html',
+          json: 'application/json',
+          xml: 'application/xml',
+          svg: 'image/svg+xml',
+          txt: 'text/plain',
+          md: 'text/markdown',
+          png: 'image/png',
+          jpg: 'image/jpeg',
+          jpeg: 'image/jpeg',
+          gif: 'image/gif',
+          webp: 'image/webp',
+          ico: 'image/x-icon',
+          wasm: 'application/wasm'
+        };
+        return map[ext] || 'application/octet-stream';
+      }
+
+      function safeScriptText(text) {
+        return String(text == null ? '' : text).replace(/<\/script/gi, '<\\/script');
+      }
+
+      function resolveVirtual(baseDir, rel) {
+        rel = String(rel || '');
+
+        let parts;
+        if (rel.charAt(0) === '/') {
+          parts = rel.slice(1).split('/');
+        } else {
+          parts = (baseDir ? baseDir.split('/') : []).concat(rel.split('/'));
+        }
+
+        const out = [];
+        for (const p of parts) {
+          if (p === '' || p === '.') continue;
+          if (p === '..') {
+            if (out.length) out.pop();
+          } else {
+            out.push(p);
+          }
+        }
+
+        return out.join('/');
+      }
+
+      function hasOwn(obj, key) {
+        return Object.prototype.hasOwnProperty.call(obj, key);
+      }
+
+      function findFile(files, path, exts) {
+        path = String(path || '').replace(/^\/+/, '');
+        if (!path) return null;
+
+        if (hasOwn(files, path)) return path;
+
+        for (const ext of exts || []) {
+          const p = path + '.' + ext;
+          if (hasOwn(files, p)) return p;
+        }
+
+        for (const indexName of ['index.html', 'index.htm']) {
+          const p = path + '/' + indexName;
+          if (hasOwn(files, p)) return p;
+        }
+
+        return null;
+      }
+
+      function localPath(files, ref, baseDir, exts) {
+        let rel = String(ref || '').trim();
+        if (!rel) return null;
+
+        rel = rel.split('?')[0].split('#')[0];
+        if (!rel) return null;
+
+        if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(rel) || rel.indexOf('//') === 0) {
+          return null;
+        }
+
+        const resolved = resolveVirtual(baseDir, rel);
+        let found = findFile(files, resolved, exts || []);
+        if (found) return found;
+
+        if (rel.charAt(0) === '/') {
+          found = findFile(files, rel.slice(1), exts || []);
+          if (found) return found;
+        }
+
+        found = findFile(files, rel, exts || []);
+        return found || null;
+      }
+
+      function makeBootstrap(files, mainDir) {
+        const vfs = JSON.stringify(files).replace(/<\/script/gi, '<\\/script');
+
+        return `(function(){
+  var VFS = ${vfs};
+  var MAIN_DIR = ${JSON.stringify(mainDir)};
+  var URL_CACHE = {};
+
+  function has(path) {
+    return Object.prototype.hasOwnProperty.call(VFS, path);
+  }
+
+  function resolveRel(rel) {
+    if (!rel) return null;
+
+    rel = String(rel).split('?')[0].split('#')[0].trim();
+    if (!rel) return null;
+
+    if (/^(?:https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(rel) || rel.indexOf('//') === 0) {
+      return null;
+    }
+
+    var parts;
+    if (rel.charAt(0) === '/') {
+      parts = rel.slice(1).split('/');
+    } else {
+      parts = (MAIN_DIR ? MAIN_DIR.split('/') : []).concat(rel.split('/'));
+    }
+
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (p === '' || p === '.') continue;
+      if (p === '..') {
+        if (out.length) out.pop();
+      } else {
+        out.push(p);
+      }
+    }
+
+    return out.join('/');
+  }
+
+  function guessMime(path) {
+    var ext = String(path || '').toLowerCase().split('.').pop();
+    var m = {
+      js:'text/javascript', mjs:'text/javascript', cjs:'text/javascript',
+      css:'text/css', html:'text/html', htm:'text/html', json:'application/json',
+      xml:'application/xml', svg:'image/svg+xml', txt:'text/plain', md:'text/markdown',
+      png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif',
+      webp:'image/webp', ico:'image/x-icon', wasm:'application/wasm'
+    };
+    return m[ext] || 'application/octet-stream';
+  }
+
+  function dataUrl(path) {
+    return 'data:' + guessMime(path) + ';charset=utf-8,' + encodeURIComponent(VFS[path]);
+  }
+
+  function objectUrl(path, mime) {
+    var key = path + '|' + (mime || guessMime(path));
+    if (URL_CACHE[key]) return URL_CACHE[key];
+
+    try {
+      var url = URL.createObjectURL(new Blob([VFS[path]], { type: mime || guessMime(path) }));
+      URL_CACHE[key] = url;
+      return url;
+    } catch (_) {
+      return dataUrl(path);
+    }
+  }
+
+  try {
+    var _fetch = window.fetch;
+    window.fetch = function(input, init) {
+      try {
+        var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        var p = resolveRel(url);
+        if (p && has(p)) {
+          return Promise.resolve(new Response(VFS[p], {
+            status: 200,
+            headers: { 'Content-Type': guessMime(p) }
+          }));
+        }
+      } catch (_) {}
+
+      return _fetch.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  try {
+    var XHR = window.XMLHttpRequest;
+    var _open = XHR.prototype.open;
+    var _send = XHR.prototype.send;
+
+    XHR.prototype.open = function(method, url) {
+      this.__qxUrl = url;
+      return _open.apply(this, arguments);
+    };
+
+    XHR.prototype.send = function(body) {
+      var self = this;
+      var p = resolveRel(self.__qxUrl || '');
+
+      if (p && has(p)) {
+        var data = VFS[p];
+
+        setTimeout(function(){
+          try { Object.defineProperty(self, 'readyState', { value: 4, configurable: true }); } catch(_){}
+          try { Object.defineProperty(self, 'status', { value: 200, configurable: true }); } catch(_){}
+          try { Object.defineProperty(self, 'statusText', { value: 'OK', configurable: true }); } catch(_){}
+          try { Object.defineProperty(self, 'responseText', { value: data, configurable: true }); } catch(_){}
+          try { Object.defineProperty(self, 'response', { value: data, configurable: true }); } catch(_){}
+          try { if (self.onreadystatechange) self.onreadystatechange(); } catch(_){}
+          try { if (self.onload) self.onload(); } catch(_){}
+          try { self.dispatchEvent(new Event('load')); } catch(_){}
+          try { self.dispatchEvent(new Event('readystatechange')); } catch(_){}
+        }, 0);
+
+        return;
+      }
+
+      return _send.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  try {
+    var NativeWorker = window.Worker;
+
+    if (NativeWorker) {
+      window.Worker = function QXWorker(scriptURL, options) {
+        try {
+          var p = resolveRel(scriptURL);
+          if (p && has(p)) {
+            var blobUrl = objectUrl(p, 'text/javascript');
+            return new NativeWorker(blobUrl, options);
+          }
+        } catch (_) {}
+
+        return new NativeWorker(scriptURL, options);
+      };
+
+      window.Worker.prototype = NativeWorker.prototype;
+    }
+  } catch (_) {}
+
+  function patchProp(ctor, prop, fn) {
+    try {
+      var d = Object.getOwnPropertyDescriptor(ctor.prototype, prop);
+      if (!d || !d.set) return;
+
+      Object.defineProperty(ctor.prototype, prop, {
+        get: d.get,
+        set: function(v) { d.set.call(this, fn(v)); },
+        configurable: true
+      });
+    } catch (_) {}
+  }
+
+  try {
+    patchProp(HTMLScriptElement, 'src', function(v){
+      var p = resolveRel(v);
+      return (p && has(p)) ? objectUrl(p, 'text/javascript') : v;
+    });
+  } catch (_) {}
+
+  try {
+    patchProp(HTMLLinkElement, 'href', function(v){
+      var p = resolveRel(v);
+      return (p && has(p)) ? objectUrl(p, 'text/css') : v;
+    });
+  } catch (_) {}
+
+  try {
+    patchProp(HTMLImageElement, 'src', function(v){
+      var p = resolveRel(v);
+      return (p && has(p)) ? objectUrl(p, guessMime(p)) : v;
+    });
+  } catch (_) {}
+})();`;
+      }
+
+      function buildHtml(project) {
+        const files = normalizeFiles(project);
+        const paths = Object.keys(files);
+
+        let mainPath = paths.find(p => /^index\.html?$/i.test(p));
+        if (!mainPath) mainPath = paths.find(p => /\.html?$/i.test(p));
+        if (!mainPath) mainPath = 'index.html';
+
+        if (files[mainPath] === undefined) {
+          const list = paths.length
+            ? paths.map(f => '• ' + f).join('\n')
+            : '(пусто)';
+
+          files[mainPath] = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    html,body{margin:0;height:100%;background:#1e1e1e;color:#eee;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+    .wrap{padding:40px;max-width:760px;margin:0 auto}
+    h2{color:#f48771;margin-top:0}
+    pre{background:#2a2a2a;padding:14px;border-radius:8px;overflow:auto;font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>index.html не найден</h2>
+    <p>В проекте нет файла <code>index.html</code>.</p>
+    <p>Файлы в проекте:</p>
+    <pre>${escapeHtml(list)}</pre>
+  </div>
+</body>
+</html>`;
+        }
+
+        const mainDir = mainPath.includes('/')
+          ? mainPath.slice(0, mainPath.lastIndexOf('/'))
+          : '';
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(files[mainPath] || '', 'text/html');
+
+        if (!doc.head) {
+          const head = doc.createElement('head');
+          doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+        }
+
+        if (!doc.querySelector('meta[charset], meta[http-equiv="Content-Type" i]')) {
+          const meta = doc.createElement('meta');
+          meta.setAttribute('charset', 'utf-8');
+          doc.head.insertBefore(meta, doc.head.firstChild);
+        }
+
+        const blobCache = new Map();
+        const moduleCache = new Map();
+
+        function makeBlob(path, content, mime) {
+          const key = path + '|' + (mime || guessMime(path));
+          if (blobCache.has(key)) return blobCache.get(key);
+
+          const url = URL.createObjectURL(
+            new Blob([String(content == null ? '' : content)], {
+              type: mime || guessMime(path)
+            })
+          );
+
+          blobCache.set(key, url);
+          return url;
+        }
+
+        function processModule(path) {
+          path = String(path || '');
+          if (!path || files[path] === undefined) return null;
+          if (moduleCache.has(path)) return moduleCache.get(path);
+
+          moduleCache.set(
+            path,
+            'data:text/javascript;charset=utf-8,' +
+            encodeURIComponent('/* qx circular module placeholder */')
+          );
+
+          let code = String(files[path] || '');
+          const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+          const exts = ['js', 'mjs', 'cjs'];
+
+          function rewriteSpec(spec) {
+            spec = String(spec || '');
+            if (!spec) return spec;
+
+            if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(spec) || spec.indexOf('//') === 0) {
+              return spec;
+            }
+
+            let resolved = resolveVirtual(dir, spec);
+            let file = findFile(files, resolved, exts);
+
+            if (!file && spec.charAt(0) === '/') {
+              file = findFile(files, spec.slice(1), exts);
+            }
+
+            if (!file) {
+              file = findFile(files, spec, exts);
+            }
+
+            if (!file) return spec;
+
+            const url = processModule(file);
+            return url || spec;
+          }
+
+          code = code.replace(
+            /(\bfrom\s+)(['"])([^'"]+)\2/g,
+            (m, prefix, quote, spec) => prefix + quote + rewriteSpec(spec) + quote
+          );
+
+          code = code.replace(
+            /(\bimport\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g,
+            (m, prefix, quote, spec, suffix) => prefix + quote + rewriteSpec(spec) + quote + suffix
+          );
+
+          code = code.replace(
+            /(\bimport\s+)(['"])([^'"]+)\2/g,
+            (m, prefix, quote, spec) => prefix + quote + rewriteSpec(spec) + quote
+          );
+
+          const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+          moduleCache.set(path, url);
+          return url;
+        }
+
+        doc.querySelectorAll('script[src]').forEach(el => {
+          const src = el.getAttribute('src');
+          const path = localPath(files, src, mainDir, ['js', 'mjs', 'cjs']);
+          if (!path) return;
+
+          const type = (el.getAttribute('type') || '').toLowerCase();
+
+          if (type === 'module') {
+            const url = processModule(path);
+            if (url) el.setAttribute('src', url);
+            return;
+          }
+
+          const nw = doc.createElement('script');
+
+          for (const attr of Array.from(el.attributes)) {
+            if (attr.name === 'src') continue;
+            nw.setAttribute(attr.name, attr.value);
+          }
+
+          if ((nw.getAttribute('type') || '').toLowerCase() === 'module') {
+            nw.removeAttribute('type');
+          }
+
+          nw.textContent = safeScriptText(files[path]);
+          el.replaceWith(nw);
+        });
+
+        doc.querySelectorAll('link[rel~="stylesheet"][href]').forEach(el => {
+          const path = localPath(files, el.getAttribute('href'), mainDir, ['css']);
+          if (path) {
+            el.setAttribute('href', makeBlob(path, files[path], 'text/css'));
+          }
+        });
+
+        doc.querySelectorAll('img[src], source[src], audio[src], video[src], track[src]').forEach(el => {
+          const path = localPath(files, el.getAttribute('src'), mainDir, []);
+          if (path) {
+            el.setAttribute('src', makeBlob(path, files[path], guessMime(path)));
+          }
+        });
+
+        doc.querySelectorAll('link[rel~="icon"][href], link[rel~="apple-touch-icon"][href]').forEach(el => {
+          const path = localPath(files, el.getAttribute('href'), mainDir, []);
+          if (path) {
+            el.setAttribute('href', makeBlob(path, files[path], guessMime(path)));
+          }
+        });
+
+        const bootstrap = doc.createElement('script');
+        bootstrap.textContent = makeBootstrap(files, mainDir);
+        doc.head.insertBefore(bootstrap, doc.head.firstChild);
+
+        return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+      }
+
+      async function runProject(project) {
+        try {
+          lastProject = project;
+          showStatus('Запуск проекта…');
+
+          const html = buildHtml(project);
+          frame.srcdoc = html;
+
+          showFrame();
+        } catch (err) {
+          console.error('[QX Runner] run failed', err);
+          showStatus('Ошибка запуска:\n' + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      window.addEventListener('message', (e) => {
+        const data = e.data;
+        if (!data || data.qxRunner !== true) return;
+
+        if (data.type === 'run' && data.id === runId) {
+          if (!isAllowed(e.origin)) {
+            const ok = window.confirm(
+              'Разрешить запуск проектов с этого источника?\n\n' + e.origin
+            );
+
+            if (!ok) {
+              showStatus('Источник не разрешён:\n' + e.origin);
+              return;
+            }
+
+            allowOrigin(e.origin);
+          }
+
+          runProject(data.project || null);
+        }
+      });
+
+      reloadBtn.addEventListener('click', () => {
+        if (lastProject) runProject(lastProject);
+      });
+
+      closeBtn.addEventListener('click', () => {
+        frame.srcdoc = '';
+        frame.hidden = true;
+        bar.hidden = true;
+        showStatus('Проект закрыт.');
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !frame.hidden) {
+          closeBtn.click();
+        }
+      });
+
+      postReady();
+
+      if (!runId) {
+        showStatus(
+          'QX Runner готов.\n\n' +
+          'Открывай эту страницу из userscript-кнопки Запустить.\n' +
+          'Или добавь в URL хэш: #qx-run-test'
+        );
+      } else if (!window.opener) {
+        showStatus(
+          'Раннер открыт без opener.\n\n' +
+          'Нужно открывать его через window.open из чата,\n' +
+          'чтобы он мог получить проект через postMessage.'
+        );
+      }
+    })();
+  </script>
+</body>
+</html>
