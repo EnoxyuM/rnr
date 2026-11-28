@@ -13,12 +13,6 @@
       overflow: hidden;
     }
 
-    @media (prefers-color-scheme: dark) {
-      html, body {
-        background: #111;
-      }
-    }
-
     iframe {
       position: fixed;
       inset: 0;
@@ -28,265 +22,236 @@
       display: block;
       background: #fff;
     }
-
-    @media (prefers-color-scheme: dark) {
-      iframe {
-        background: #111;
-      }
-    }
-
-    #bar {
-      position: fixed;
-      right: 14px;
-      top: 14px;
-      z-index: 3;
-      display: flex;
-      gap: 8px;
-      background: rgba(0,0,0,.55);
-      padding: 8px;
-      border-radius: 10px;
-      backdrop-filter: blur(8px);
-    }
-
-    #bar button {
-      border: 0;
-      border-radius: 8px;
-      padding: 7px 10px;
-      cursor: pointer;
-      background: rgba(255,255,255,.12);
-      color: #fff;
-      font: inherit;
-      font-size: 12px;
-    }
-
-    #bar button:hover {
-      background: rgba(255,255,255,.2);
-    }
-
-    [hidden] {
-      display: none !important;
-    }
   </style>
 </head>
 <body>
-  <iframe
-    id="frame"
-    sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock allow-orientation-lock"
-    hidden
-  ></iframe>
+<script>
+(() => {
+  'use strict';
 
-  <div id="bar" hidden>
-    <button id="reload" type="button">Перезапустить</button>
-    <button id="close" type="button">Закрыть</button>
-  </div>
+  const ALLOWED_ORIGINS = [
+    'https://chat.qwen.ai',
+    'https://qwen.ai',
+    'https://www.qwen.com',
+    'https://chat.deepseek.com',
+    'https://deepseek.com'
+  ];
 
-  <script>
-    (() => {
-      'use strict';
+  const TRANSPARENT_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
-      const frame = document.getElementById('frame');
-      const bar = document.getElementById('bar');
-      const reloadBtn = document.getElementById('reload');
-      const closeBtn = document.getElementById('close');
+  function getRunId() {
+    const h = String(location.hash || '').replace(/^#/, '');
+    const m = h.match(/(?:^|&)qx-run(?:=|-)([^&]+)/i);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+    }
 
-      let currentRunId = null;
-      let lastProject = null;
+    try {
+      const q = new URLSearchParams(location.search).get('qx-run');
+      if (q) return q;
+    } catch (_) {}
 
-      const ALLOWED_ORIGINS = [
-        'https://chat.qwen.ai',
-        'https://qwen.ai',
-        'https://www.qwen.com',
-        'https://chat.deepseek.com',
-        'https://deepseek.com'
-      ];
+    return null;
+  }
 
-      function updateRunId() {
-        const m = location.hash.match(/qx-run-([^&#]+)/);
-        currentRunId = m ? m[1] : null;
+  function allowAll() {
+    try {
+      return localStorage.getItem('qxRunnerAllowAll') === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isAllowed(origin) {
+    if (allowAll()) return true;
+    if (!origin) return false;
+    if (origin === location.origin) return true;
+    return ALLOWED_ORIGINS.includes(origin);
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function escapeAttr(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function escapeJsString(str) {
+    return String(str)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
+  function safeScriptText(text) {
+    return String(text == null ? '' : text).replace(/<\/script/gi, '<\\/script');
+  }
+
+  function normalizeFiles(project) {
+    if (project && project.files && typeof project.files === 'object') {
+      return { ...project.files };
+    }
+
+    if (project && typeof project.code === 'string') {
+      const name = project.filename || 'index.html';
+      return { [name]: project.code };
+    }
+
+    return {};
+  }
+
+  function guessMime(path) {
+    const ext = String(path || '').toLowerCase().split('.').pop();
+    const map = {
+      js: 'text/javascript',
+      mjs: 'text/javascript',
+      cjs: 'text/javascript',
+      css: 'text/css',
+      html: 'text/html',
+      htm: 'text/html',
+      json: 'application/json',
+      xml: 'application/xml',
+      svg: 'image/svg+xml',
+      txt: 'text/plain',
+      md: 'text/markdown',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      ico: 'image/x-icon',
+      wasm: 'application/wasm',
+      woff: 'font/woff',
+      woff2: 'font/woff2',
+      ttf: 'font/ttf',
+      otf: 'font/otf'
+    };
+    return map[ext] || 'application/octet-stream';
+  }
+
+  function dirOf(path) {
+    path = String(path || '');
+    return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  }
+
+  function resolveVirtual(baseDir, rel) {
+    rel = String(rel || '');
+
+    let parts;
+    if (rel.charAt(0) === '/') {
+      parts = rel.slice(1).split('/');
+    } else {
+      parts = (baseDir ? baseDir.split('/') : []).concat(rel.split('/'));
+    }
+
+    const out = [];
+    for (const p of parts) {
+      if (p === '' || p === '.') continue;
+      if (p === '..') {
+        if (out.length) out.pop();
+      } else {
+        out.push(p);
       }
+    }
 
-      function allowAll() {
-        try {
-          return localStorage.getItem('qxRunnerAllowAll') === '1';
-        } catch (_) {
-          return false;
-        }
-      }
+    return out.join('/');
+  }
 
-      function isAllowed(origin) {
-        if (allowAll()) return true;
-        if (origin === location.origin) return true;
-        return ALLOWED_ORIGINS.includes(origin);
-      }
+  function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
 
-      function showFrame() {
-        frame.hidden = false;
-        bar.hidden = false;
-      }
+  function findFile(files, path, exts) {
+    path = String(path || '').replace(/^\/+/, '');
+    if (!path) return null;
 
-      function hideFrame() {
-        frame.hidden = true;
-        bar.hidden = true;
-        frame.srcdoc = '';
-      }
+    if (hasOwn(files, path)) return path;
 
-      function postReady() {
-        if (!currentRunId || !window.opener) return;
+    for (const ext of exts || []) {
+      const p = path + '.' + ext;
+      if (hasOwn(files, p)) return p;
+    }
 
-        try {
-          window.opener.postMessage(
-            {
-              qxRunner: true,
-              type: 'ready',
-              id: currentRunId
-            },
-            '*'
-          );
-        } catch (_) {}
-      }
+    for (const indexName of ['index.html', 'index.htm']) {
+      const p = path + '/' + indexName;
+      if (hasOwn(files, p)) return p;
+    }
 
-      function escapeHtml(str) {
-        return String(str)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;');
-      }
+    return null;
+  }
 
-      function normalizeFiles(project) {
-        if (project && project.files && typeof project.files === 'object') {
-          return { ...project.files };
-        }
+  function isLocalRef(ref) {
+    const s = String(ref || '').trim();
+    if (!s) return false;
+    if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(s)) return false;
+    if (s.indexOf('//') === 0) return false;
+    return true;
+  }
 
-        if (project && typeof project.code === 'string') {
-          const name = project.filename || 'index.html';
-          return { [name]: project.code };
-        }
+  function localPath(files, ref, baseDir, exts) {
+    let rel = String(ref || '').trim();
+    if (!rel || !isLocalRef(rel)) return null;
 
-        return {};
-      }
+    rel = rel.split('?')[0].split('#')[0];
+    if (!rel) return null;
 
-      function guessMime(path) {
-        const ext = String(path || '').toLowerCase().split('.').pop();
-        const map = {
-          js: 'text/javascript',
-          mjs: 'text/javascript',
-          cjs: 'text/javascript',
-          css: 'text/css',
-          html: 'text/html',
-          htm: 'text/html',
-          json: 'application/json',
-          xml: 'application/xml',
-          svg: 'image/svg+xml',
-          txt: 'text/plain',
-          md: 'text/markdown',
-          png: 'image/png',
-          jpg: 'image/jpeg',
-          jpeg: 'image/jpeg',
-          gif: 'image/gif',
-          webp: 'image/webp',
-          ico: 'image/x-icon',
-          wasm: 'application/wasm'
-        };
-        return map[ext] || 'application/octet-stream';
-      }
+    const resolved = resolveVirtual(baseDir, rel);
+    let found = findFile(files, resolved, exts || []);
+    if (found) return found;
 
-      function safeScriptText(text) {
-        return String(text == null ? '' : text).replace(/<\/script/gi, '<\\/script');
-      }
+    if (rel.charAt(0) === '/') {
+      found = findFile(files, rel.slice(1), exts || []);
+      if (found) return found;
+    }
 
-      function resolveVirtual(baseDir, rel) {
-        rel = String(rel || '');
+    found = findFile(files, rel, exts || []);
+    return found || null;
+  }
 
-        let parts;
-        if (rel.charAt(0) === '/') {
-          parts = rel.slice(1).split('/');
-        } else {
-          parts = (baseDir ? baseDir.split('/') : []).concat(rel.split('/'));
-        }
+  function isBareSpecifier(spec) {
+    spec = String(spec || '').trim();
+    if (!spec) return false;
+    if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#|\.|\/)/i.test(spec)) return false;
+    if (spec.indexOf('//') === 0) return false;
+    if (/^[a-z][a-z\d+\-.]*:/i.test(spec)) return false;
+    return true;
+  }
 
-        const out = [];
-        for (const p of parts) {
-          if (p === '' || p === '.') continue;
-          if (p === '..') {
-            if (out.length) out.pop();
-          } else {
-            out.push(p);
-          }
-        }
+  function makeBootstrap(files, mainDir) {
+    const vfsJson = JSON.stringify(files)
+      .replace(/<\/script/gi, '<\\/script')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
 
-        return out.join('/');
-      }
-
-      function hasOwn(obj, key) {
-        return Object.prototype.hasOwnProperty.call(obj, key);
-      }
-
-      function findFile(files, path, exts) {
-        path = String(path || '').replace(/^\/+/, '');
-        if (!path) return null;
-
-        if (hasOwn(files, path)) return path;
-
-        for (const ext of exts || []) {
-          const p = path + '.' + ext;
-          if (hasOwn(files, p)) return p;
-        }
-
-        for (const indexName of ['index.html', 'index.htm']) {
-          const p = path + '/' + indexName;
-          if (hasOwn(files, p)) return p;
-        }
-
-        return null;
-      }
-
-      function localPath(files, ref, baseDir, exts) {
-        let rel = String(ref || '').trim();
-        if (!rel) return null;
-
-        rel = rel.split('?')[0].split('#')[0];
-        if (!rel) return null;
-
-        if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(rel) || rel.indexOf('//') === 0) {
-          return null;
-        }
-
-        const resolved = resolveVirtual(baseDir, rel);
-        let found = findFile(files, resolved, exts || []);
-        if (found) return found;
-
-        if (rel.charAt(0) === '/') {
-          found = findFile(files, rel.slice(1), exts || []);
-          if (found) return found;
-        }
-
-        found = findFile(files, rel, exts || []);
-        return found || null;
-      }
-
-      function isBareSpecifier(spec) {
-        spec = String(spec || '').trim();
-        if (!spec) return false;
-        if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#|\.|\/)/i.test(spec)) return false;
-        if (spec.indexOf('//') === 0) return false;
-        if (/^[a-z][a-z\d+\-.]*:/i.test(spec)) return false;
-        return true;
-      }
-
-      function makeBootstrap(files, mainDir) {
-        const vfsJson = JSON.stringify(files)
-          .replace(/<\/script/gi, '<\\/script')
-          .replace(/\u2028/g, '\\u2028')
-          .replace(/\u2029/g, '\\u2029');
-
-        return `(function(){
+    return `(function(){
   var VFS = ${vfsJson};
   var MAIN_DIR = ${JSON.stringify(mainDir)};
   var URL_CACHE = {};
+  var TRANSPARENT = ${JSON.stringify(TRANSPARENT_GIF)};
 
   function has(path) {
     return Object.prototype.hasOwnProperty.call(VFS, path);
+  }
+
+  function isLocalRef(rel) {
+    var s = String(rel || '').trim();
+    if (!s) return false;
+    if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(s)) return false;
+    if (s.indexOf('//') === 0) return false;
+    return true;
   }
 
   function resolveRel(rel) {
@@ -295,9 +260,7 @@
     rel = String(rel).split('?')[0].split('#')[0].trim();
     if (!rel) return null;
 
-    if (/^(?:https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(rel) || rel.indexOf('//') === 0) {
-      return null;
-    }
+    if (!isLocalRef(rel)) return null;
 
     var parts;
     if (rel.charAt(0) === '/') {
@@ -327,7 +290,8 @@
       css:'text/css', html:'text/html', htm:'text/html', json:'application/json',
       xml:'application/xml', svg:'image/svg+xml', txt:'text/plain', md:'text/markdown',
       png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif',
-      webp:'image/webp', ico:'image/x-icon', wasm:'application/wasm'
+      webp:'image/webp', ico:'image/x-icon', wasm:'application/wasm',
+      woff:'font/woff', woff2:'font/woff2', ttf:'font/ttf', otf:'font/otf'
     };
     return m[ext] || 'application/octet-stream';
   }
@@ -349,16 +313,34 @@
     }
   }
 
+  function missingScriptUrl(ref) {
+    return 'data:text/javascript;charset=utf-8,' + encodeURIComponent(
+      'console.warn("QX: script not found: " + ' + JSON.stringify(String(ref || '')) + ');'
+    );
+  }
+
+  function missingCssUrl() {
+    return 'data:text/css;charset=utf-8,' + encodeURIComponent('/* QX: missing css */');
+  }
+
   try {
     var _fetch = window.fetch;
     window.fetch = function(input, init) {
       try {
         var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
         var p = resolveRel(url);
+
         if (p && has(p)) {
           return Promise.resolve(new Response(VFS[p], {
             status: 200,
             headers: { 'Content-Type': guessMime(p) }
+          }));
+        }
+
+        if (p && !has(p)) {
+          return Promise.resolve(new Response('', {
+            status: 404,
+            headers: { 'Content-Type': 'text/plain' }
           }));
         }
       } catch (_) {}
@@ -381,18 +363,19 @@
       var self = this;
       var p = resolveRel(self.__qxUrl || '');
 
-      if (p && has(p)) {
-        var data = VFS[p];
+      if (p) {
+        var found = has(p);
+        var data = found ? VFS[p] : '';
 
         setTimeout(function(){
           try { Object.defineProperty(self, 'readyState', { value: 4, configurable: true }); } catch(_){}
-          try { Object.defineProperty(self, 'status', { value: 200, configurable: true }); } catch(_){}
-          try { Object.defineProperty(self, 'statusText', { value: 'OK', configurable: true }); } catch(_){}
+          try { Object.defineProperty(self, 'status', { value: found ? 200 : 404, configurable: true }); } catch(_){}
+          try { Object.defineProperty(self, 'statusText', { value: found ? 'OK' : 'Not Found', configurable: true }); } catch(_){}
           try { Object.defineProperty(self, 'responseText', { value: data, configurable: true }); } catch(_){}
           try { Object.defineProperty(self, 'response', { value: data, configurable: true }); } catch(_){}
           try { if (self.onreadystatechange) self.onreadystatechange(); } catch(_){}
-          try { if (self.onload) self.onload(); } catch(_){}
-          try { self.dispatchEvent(new Event('load')); } catch(_){}
+          try { if (found && self.onload) self.onload(); } catch(_){}
+          try { self.dispatchEvent(new Event(found ? 'load' : 'error')); } catch(_){}
           try { self.dispatchEvent(new Event('readystatechange')); } catch(_){}
         }, 0);
 
@@ -411,8 +394,10 @@
         try {
           var p = resolveRel(scriptURL);
           if (p && has(p)) {
-            var blobUrl = objectUrl(p, 'text/javascript');
-            return new NativeWorker(blobUrl, options);
+            return new NativeWorker(objectUrl(p, 'text/javascript'), options);
+          }
+          if (p && !has(p)) {
+            return new NativeWorker(missingScriptUrl(scriptURL), options);
           }
         } catch (_) {}
 
@@ -425,6 +410,7 @@
 
   function patchProp(ctor, prop, fn) {
     try {
+      if (!ctor || !ctor.prototype) return;
       var d = Object.getOwnPropertyDescriptor(ctor.prototype, prop);
       if (!d || !d.set) return;
 
@@ -436,274 +422,328 @@
     } catch (_) {}
   }
 
-  try {
-    patchProp(HTMLScriptElement, 'src', function(v){
-      var p = resolveRel(v);
-      return (p && has(p)) ? objectUrl(p, 'text/javascript') : v;
-    });
-  } catch (_) {}
+  patchProp(HTMLScriptElement, 'src', function(v){
+    var p = resolveRel(v);
+    if (!p) return v;
+    return has(p) ? objectUrl(p, 'text/javascript') : missingScriptUrl(v);
+  });
+
+  patchProp(HTMLLinkElement, 'href', function(v){
+    var p = resolveRel(v);
+    if (!p) return v;
+    return has(p) ? objectUrl(p, guessMime(p)) : missingCssUrl();
+  });
+
+  patchProp(HTMLImageElement, 'src', function(v){
+    var p = resolveRel(v);
+    if (!p) return v;
+    return has(p) ? objectUrl(p, guessMime(p)) : TRANSPARENT;
+  });
 
   try {
-    patchProp(HTMLLinkElement, 'href', function(v){
+    patchProp(HTMLMediaElement, 'src', function(v){
       var p = resolveRel(v);
-      return (p && has(p)) ? objectUrl(p, 'text/css') : v;
-    });
-  } catch (_) {}
-
-  try {
-    patchProp(HTMLImageElement, 'src', function(v){
-      var p = resolveRel(v);
-      return (p && has(p)) ? objectUrl(p, guessMime(p)) : v;
+      if (!p) return v;
+      return has(p) ? objectUrl(p, guessMime(p)) : '';
     });
   } catch (_) {}
 })();`;
+  }
+
+  function buildStandaloneHtml(project) {
+    const files = normalizeFiles(project);
+    const paths = Object.keys(files);
+
+    let mainPath = paths.find(p => /^index\.html?$/i.test(p));
+    if (!mainPath) mainPath = paths.find(p => /\.html?$/i.test(p));
+
+    if (!mainPath) {
+      const jsPath = paths.find(p => /\.(m?js|cjs)$/i.test(p));
+      if (jsPath) {
+        const code = String(files[jsPath] || '');
+        const isModule = /(^|\n)\s*(import|export)\s/.test(code);
+        files['index.html'] =
+          '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
+          '<script' + (isModule ? ' type="module"' : '') + ' src="' + escapeAttr(jsPath) + '"></script>' +
+          '</body></html>';
+        mainPath = 'index.html';
+      }
+    }
+
+    if (!mainPath) {
+      const list = paths.length ? paths.map(f => '• ' + f).join('\n') : '(пусто)';
+      return `<!doctype html><html><head><meta charset="utf-8"><style>
+        html,body{margin:0;height:100%;background:#1e1e1e;color:#eee;
+          font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+        .wrap{padding:40px;max-width:760px;margin:0 auto}
+        h2{color:#f48771;margin-top:0}
+        pre{background:#2a2a2a;padding:14px;border-radius:8px;overflow:auto;font-size:13px}
+      </style></head><body><div class="wrap">
+        <h2>index.html not found</h2>
+        <pre>${escapeHtml(list)}</pre>
+      </div></body></html>`;
+    }
+
+    const mainDir = dirOf(mainPath);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(files[mainPath] || '', 'text/html');
+
+    if (!doc.head) {
+      const head = doc.createElement('head');
+      doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+    }
+
+    if (!doc.querySelector('meta[charset], meta[http-equiv="Content-Type" i]')) {
+      const meta = doc.createElement('meta');
+      meta.setAttribute('charset', 'utf-8');
+      doc.head.insertBefore(meta, doc.head.firstChild);
+    }
+
+    const blobCache = new Map();
+    const moduleCache = new Map();
+
+    function getFileBlob(path, mime) {
+      const key = path + '|' + (mime || guessMime(path));
+      if (blobCache.has(key)) return blobCache.get(key);
+
+      const url = URL.createObjectURL(
+        new Blob([String(files[path] == null ? '' : files[path])], {
+          type: mime || guessMime(path)
+        })
+      );
+
+      blobCache.set(key, url);
+      return url;
+    }
+
+    function rewriteCss(css, cssDir) {
+      return String(css || '').replace(
+        /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
+        (whole, quote, ref) => {
+          if (!isLocalRef(ref)) return whole;
+
+          const path = localPath(files, ref, cssDir, []);
+          if (path) {
+            return 'url(' + quote + getFileBlob(path, guessMime(path)) + quote + ')';
+          }
+
+          const ext = String(ref).toLowerCase().split('.').pop();
+          if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico'].includes(ext)) {
+            return 'url(' + quote + TRANSPARENT_GIF + quote + ')';
+          }
+
+          return 'url(' + quote + TRANSPARENT_GIF + quote + ')';
+        }
+      );
+    }
+
+    function processModule(path) {
+      path = String(path || '');
+      if (!path || files[path] === undefined) return null;
+      if (moduleCache.has(path)) return moduleCache.get(path);
+
+      moduleCache.set(
+        path,
+        'data:text/javascript;charset=utf-8,' +
+        encodeURIComponent('/* QX circular module placeholder */ export {};')
+      );
+
+      const code = String(files[path] || '');
+      const baseDir = dirOf(path);
+      const rewritten = rewriteModuleCode(code, baseDir);
+
+      const url = URL.createObjectURL(new Blob([rewritten], { type: 'text/javascript' }));
+      moduleCache.set(path, url);
+      return url;
+    }
+
+    function rewriteModuleCode(code, baseDir) {
+      let s = String(code || '');
+
+      function resolveSpec(spec) {
+        spec = String(spec || '');
+        if (!spec) return spec;
+
+        if (!isLocalRef(spec)) {
+          if (isBareSpecifier(spec)) {
+            return 'https://esm.sh/' + spec;
+          }
+          return spec;
+        }
+
+        const path = localPath(files, spec, baseDir, ['js', 'mjs', 'cjs']);
+        if (path) {
+          return processModule(path) || spec;
+        }
+
+        return 'data:text/javascript;charset=utf-8,' + encodeURIComponent(
+          'console.warn("QX: module not found: ' + escapeJsString(spec) + '"); export {};'
+        );
       }
 
-      function buildHtml(project) {
-        const files = normalizeFiles(project);
-        const paths = Object.keys(files);
+      s = s.replace(
+        /(\bfrom\s+)(['"])([^'"]+)\2/g,
+        (m, prefix, quote, spec) => prefix + quote + resolveSpec(spec) + quote
+      );
 
-        let mainPath = paths.find(p => /^index\.html?$/i.test(p));
-        if (!mainPath) mainPath = paths.find(p => /\.html?$/i.test(p));
-        if (!mainPath) mainPath = 'index.html';
+      s = s.replace(
+        /(\bimport\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g,
+        (m, prefix, quote, spec, suffix) => prefix + quote + resolveSpec(spec) + quote + suffix
+      );
 
-        if (files[mainPath] === undefined) {
-          const list = paths.length
-            ? paths.map(f => '• ' + f).join('\n')
-            : '(пусто)';
+      s = s.replace(
+        /(\bimport\s+)(['"])([^'"]+)\2/g,
+        (m, prefix, quote, spec) => prefix + quote + resolveSpec(spec) + quote
+      );
 
-          files[mainPath] = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    html,body{margin:0;height:100%;background:#1e1e1e;color:#eee;
-      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-    .wrap{padding:40px;max-width:760px;margin:0 auto}
-    h2{color:#f48771;margin-top:0}
-    pre{background:#2a2a2a;padding:14px;border-radius:8px;overflow:auto;font-size:13px}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <h2>index.html не найден</h2>
-    <p>В проекте нет файла <code>index.html</code>.</p>
-    <p>Файлы в проекте:</p>
-    <pre>${escapeHtml(list)}</pre>
-  </div>
-</body>
-</html>`;
-        }
+      return s;
+    }
 
-        const mainDir = mainPath.includes('/')
-          ? mainPath.slice(0, mainPath.lastIndexOf('/'))
-          : '';
+    doc.querySelectorAll('link[rel~="stylesheet"][href]').forEach(el => {
+      const ref = el.getAttribute('href');
+      if (!isLocalRef(ref)) return;
 
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(files[mainPath] || '', 'text/html');
+      const path = localPath(files, ref, mainDir, ['css']);
+      const style = doc.createElement('style');
 
-        if (!doc.head) {
-          const head = doc.createElement('head');
-          doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
-        }
-
-        if (!doc.querySelector('meta[charset], meta[http-equiv="Content-Type" i]')) {
-          const meta = doc.createElement('meta');
-          meta.setAttribute('charset', 'utf-8');
-          doc.head.insertBefore(meta, doc.head.firstChild);
-        }
-
-        const blobCache = new Map();
-        const moduleCache = new Map();
-
-        function makeBlob(path, content, mime) {
-          const key = path + '|' + (mime || guessMime(path));
-          if (blobCache.has(key)) return blobCache.get(key);
-
-          const url = URL.createObjectURL(
-            new Blob([String(content == null ? '' : content)], {
-              type: mime || guessMime(path)
-            })
-          );
-
-          blobCache.set(key, url);
-          return url;
-        }
-
-        function processModule(path) {
-          path = String(path || '');
-          if (!path || files[path] === undefined) return null;
-          if (moduleCache.has(path)) return moduleCache.get(path);
-
-          moduleCache.set(
-            path,
-            'data:text/javascript;charset=utf-8,' +
-            encodeURIComponent('/* qx circular module placeholder */')
-          );
-
-          let code = String(files[path] || '');
-          const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-          const exts = ['js', 'mjs', 'cjs'];
-
-          function rewriteSpec(spec) {
-            spec = String(spec || '');
-            if (!spec) return spec;
-
-            if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#)/i.test(spec) || spec.indexOf('//') === 0) {
-              return spec;
-            }
-
-            let resolved = resolveVirtual(dir, spec);
-            let file = findFile(files, resolved, exts);
-
-            if (!file && spec.charAt(0) === '/') {
-              file = findFile(files, spec.slice(1), exts);
-            }
-
-            if (!file) {
-              file = findFile(files, spec, exts);
-            }
-
-            if (file) {
-              const url = processModule(file);
-              return url || spec;
-            }
-
-            if (isBareSpecifier(spec)) {
-              return 'https://esm.sh/' + spec;
-            }
-
-            return spec;
-          }
-
-          code = code.replace(
-            /(\bfrom\s+)(['"])([^'"]+)\2/g,
-            (m, prefix, quote, spec) => prefix + quote + rewriteSpec(spec) + quote
-          );
-
-          code = code.replace(
-            /(\bimport\s*\(\s*)(['"])([^'"]+)\2(\s*\))/g,
-            (m, prefix, quote, spec, suffix) => prefix + quote + rewriteSpec(spec) + quote + suffix
-          );
-
-          code = code.replace(
-            /(\bimport\s+)(['"])([^'"]+)\2/g,
-            (m, prefix, quote, spec) => prefix + quote + rewriteSpec(spec) + quote
-          );
-
-          const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-          moduleCache.set(path, url);
-          return url;
-        }
-
-        doc.querySelectorAll('script[src]').forEach(el => {
-          const src = el.getAttribute('src');
-          const path = localPath(files, src, mainDir, ['js', 'mjs', 'cjs']);
-          if (!path) return;
-
-          const type = (el.getAttribute('type') || '').toLowerCase();
-
-          if (type === 'module') {
-            const url = processModule(path);
-            if (url) el.setAttribute('src', url);
-            return;
-          }
-
-          const nw = doc.createElement('script');
-
-          for (const attr of Array.from(el.attributes)) {
-            if (attr.name === 'src') continue;
-            nw.setAttribute(attr.name, attr.value);
-          }
-
-          if ((nw.getAttribute('type') || '').toLowerCase() === 'module') {
-            nw.removeAttribute('type');
-          }
-
-          nw.textContent = safeScriptText(files[path]);
-          el.replaceWith(nw);
-        });
-
-        doc.querySelectorAll('link[rel~="stylesheet"][href]').forEach(el => {
-          const path = localPath(files, el.getAttribute('href'), mainDir, ['css']);
-          if (path) {
-            el.setAttribute('href', makeBlob(path, files[path], 'text/css'));
-          }
-        });
-
-        doc.querySelectorAll('img[src], source[src], audio[src], video[src], track[src]').forEach(el => {
-          const path = localPath(files, el.getAttribute('src'), mainDir, []);
-          if (path) {
-            el.setAttribute('src', makeBlob(path, files[path], guessMime(path)));
-          }
-        });
-
-        doc.querySelectorAll('link[rel~="icon"][href], link[rel~="apple-touch-icon"][href]').forEach(el => {
-          const path = localPath(files, el.getAttribute('href'), mainDir, []);
-          if (path) {
-            el.setAttribute('href', makeBlob(path, files[path], guessMime(path)));
-          }
-        });
-
-        const bootstrap = doc.createElement('script');
-        bootstrap.textContent = makeBootstrap(files, mainDir);
-        doc.head.insertBefore(bootstrap, doc.head.firstChild);
-
-        return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+      if (el.hasAttribute('media')) {
+        style.setAttribute('media', el.getAttribute('media'));
       }
 
-      async function runProject(project) {
-        try {
-          lastProject = project;
-
-          if (project && project.name) {
-            document.title = project.name;
-          }
-
-          const html = buildHtml(project);
-          frame.srcdoc = html;
-          showFrame();
-        } catch (err) {
-          console.error('[QX Runner] run failed', err);
-        }
+      if (path) {
+        style.textContent = rewriteCss(files[path], dirOf(path));
+      } else {
+        style.textContent = '/* QX: missing css ' + escapeJsString(ref) + ' */';
       }
 
-      window.addEventListener('message', (e) => {
-        const data = e.data;
-        if (!data || data.qxRunner !== true) return;
+      el.replaceWith(style);
+    });
 
-        if (data.type === 'run' && data.id === currentRunId) {
-          if (!isAllowed(e.origin)) {
-            console.warn('[QX Runner] origin blocked', e.origin);
-            return;
-          }
+    doc.querySelectorAll('script[src]').forEach(el => {
+      const ref = el.getAttribute('src');
+      if (!isLocalRef(ref)) return;
 
-          runProject(data.project || null);
-        }
-      });
+      const path = localPath(files, ref, mainDir, ['js', 'mjs', 'cjs']);
+      const type = (el.getAttribute('type') || '').toLowerCase();
 
-      reloadBtn.addEventListener('click', () => {
-        if (lastProject) runProject(lastProject);
-      });
+      if (!path) {
+        const nw = doc.createElement('script');
+        nw.textContent = 'console.warn("QX: local script not found: ' + escapeJsString(ref) + '");';
+        el.replaceWith(nw);
+        return;
+      }
 
-      closeBtn.addEventListener('click', () => {
-        hideFrame();
-      });
+      if (type === 'module') {
+        const url = processModule(path);
+        if (url) el.setAttribute('src', url);
+        return;
+      }
 
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !frame.hidden) {
-          closeBtn.click();
-        }
-      });
+      const nw = doc.createElement('script');
 
-      window.addEventListener('hashchange', () => {
-        updateRunId();
-        postReady();
-      });
+      for (const attr of Array.from(el.attributes)) {
+        if (attr.name === 'src') continue;
+        nw.setAttribute(attr.name, attr.value);
+      }
 
-      updateRunId();
-      postReady();
-    })();
-  </script>
+      if ((nw.getAttribute('type') || '').toLowerCase() === 'module') {
+        nw.removeAttribute('type');
+      }
+
+      nw.textContent = safeScriptText(files[path]);
+      el.replaceWith(nw);
+    });
+
+    doc.querySelectorAll('script[type="module"]:not([src])').forEach(el => {
+      const code = el.textContent || '';
+      el.textContent = rewriteModuleCode(code, mainDir);
+    });
+
+    doc.querySelectorAll('img[src]').forEach(el => {
+      const ref = el.getAttribute('src');
+      if (!isLocalRef(ref)) return;
+
+      const path = localPath(files, ref, mainDir, []);
+      el.setAttribute('src', path ? getFileBlob(path, guessMime(path)) : TRANSPARENT_GIF);
+    });
+
+    doc.querySelectorAll('source[src], audio[src], video[src], track[src]').forEach(el => {
+      const ref = el.getAttribute('src');
+      if (!isLocalRef(ref)) return;
+
+      const path = localPath(files, ref, mainDir, []);
+      if (path) {
+        el.setAttribute('src', getFileBlob(path, guessMime(path)));
+      } else {
+        el.removeAttribute('src');
+      }
+    });
+
+    doc.querySelectorAll('link[rel~="icon"][href], link[rel~="apple-touch-icon"][href]').forEach(el => {
+      const ref = el.getAttribute('href');
+      if (!isLocalRef(ref)) return;
+
+      const path = localPath(files, ref, mainDir, []);
+      if (path) {
+        el.setAttribute('href', getFileBlob(path, guessMime(path)));
+      } else {
+        el.removeAttribute('href');
+      }
+    });
+
+    const bootstrap = doc.createElement('script');
+    bootstrap.textContent = makeBootstrap(files, mainDir);
+    doc.head.insertBefore(bootstrap, doc.head.firstChild);
+
+    return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+  }
+
+  function renderProject(project) {
+    document.body.innerHTML = '';
+
+    const html = buildStandaloneHtml(project);
+    const frame = document.createElement('iframe');
+
+    frame.setAttribute(
+      'sandbox',
+      'allow-scripts allow-same-origin allow-forms allow-modals ' +
+      'allow-popups allow-popups-to-escape-sandbox allow-downloads ' +
+      'allow-pointer-lock allow-orientation-lock'
+    );
+
+    frame.srcdoc = html;
+    document.body.appendChild(frame);
+  }
+
+  const runId = getRunId();
+  const target = window.parent !== window ? window.parent : window.opener;
+
+  if (target && runId) {
+    try {
+      target.postMessage(
+        {
+          qxRunner: true,
+          type: 'ready',
+          id: runId
+        },
+        '*'
+      );
+    } catch (_) {}
+  }
+
+  window.addEventListener('message', (e) => {
+    const data = e.data;
+    if (!data || data.qxRunner !== true) return;
+    if (data.type !== 'run' || data.id !== runId) return;
+
+    if (!isAllowed(e.origin)) {
+      console.warn('[QX Runner] origin blocked', e.origin);
+      return;
+    }
+
+    renderProject(data.project || null);
+  });
+})();
+</script>
 </body>
 </html>
