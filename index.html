@@ -3,43 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Code Runner</title>
+  <title>Runner</title>
   <style>
     html, body {
       margin: 0;
       width: 100%;
       height: 100%;
-      background: #111;
-      color: #eee;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #fff;
       overflow: hidden;
     }
 
-    #status {
-      position: fixed;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      box-sizing: border-box;
-      text-align: center;
-      font-size: 15px;
-      line-height: 1.45;
-      white-space: pre-wrap;
-      word-break: break-word;
-      background: #111;
-      z-index: 2;
+    @media (prefers-color-scheme: dark) {
+      html, body {
+        background: #111;
+      }
     }
 
-    #frame {
+    iframe {
       position: fixed;
       inset: 0;
       width: 100%;
       height: 100%;
       border: 0;
+      display: block;
       background: #fff;
-      z-index: 1;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      iframe {
+        background: #111;
+      }
     }
 
     #bar {
@@ -76,12 +69,10 @@
   </style>
 </head>
 <body>
-  <div id="status">Ожидание проекта от чата…</div>
-
   <iframe
     id="frame"
-    hidden
     sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock allow-orientation-lock"
+    hidden
   ></iframe>
 
   <div id="bar" hidden>
@@ -93,79 +84,61 @@
     (() => {
       'use strict';
 
-      const status = document.getElementById('status');
       const frame = document.getElementById('frame');
       const bar = document.getElementById('bar');
       const reloadBtn = document.getElementById('reload');
       const closeBtn = document.getElementById('close');
 
-      const hashMatch = location.hash.match(/qx-run-([^&#]+)/);
-      const runId = hashMatch ? hashMatch[1] : null;
-
+      let currentRunId = null;
       let lastProject = null;
 
-      const DEFAULT_ALLOWED = [
+      const ALLOWED_ORIGINS = [
         'https://chat.qwen.ai',
         'https://qwen.ai',
         'https://www.qwen.com',
         'https://chat.deepseek.com',
-        'https://deepseek.com',
-        'http://localhost:3000',
-        'http://127.0.0.1:3000'
+        'https://deepseek.com'
       ];
 
-      function allowedList() {
+      function updateRunId() {
+        const m = location.hash.match(/qx-run-([^&#]+)/);
+        currentRunId = m ? m[1] : null;
+      }
+
+      function allowAll() {
         try {
-          const raw = localStorage.getItem('qxRunnerAllowedOrigins');
-          const parsed = raw ? JSON.parse(raw) : null;
-          if (Array.isArray(parsed)) return parsed;
-        } catch (_) {}
-        return DEFAULT_ALLOWED.slice();
-      }
-
-      function saveAllowedList(list) {
-        try {
-          localStorage.setItem('qxRunnerAllowedOrigins', JSON.stringify(list));
-        } catch (_) {}
-      }
-
-      function isAllowed(origin) {
-        const list = allowedList();
-        if (list.includes('*')) return true;
-        if (origin === location.origin) return true;
-        return list.includes(origin);
-      }
-
-      function allowOrigin(origin) {
-        const list = allowedList();
-        if (!list.includes(origin)) {
-          list.push(origin);
-          saveAllowedList(list);
+          return localStorage.getItem('qxRunnerAllowAll') === '1';
+        } catch (_) {
+          return false;
         }
       }
 
-      function showStatus(text) {
-        status.textContent = text;
-        status.hidden = false;
-        frame.hidden = true;
-        bar.hidden = true;
+      function isAllowed(origin) {
+        if (allowAll()) return true;
+        if (origin === location.origin) return true;
+        return ALLOWED_ORIGINS.includes(origin);
       }
 
       function showFrame() {
-        status.hidden = true;
         frame.hidden = false;
         bar.hidden = false;
       }
 
+      function hideFrame() {
+        frame.hidden = true;
+        bar.hidden = true;
+        frame.srcdoc = '';
+      }
+
       function postReady() {
-        if (!runId || !window.opener) return;
+        if (!currentRunId || !window.opener) return;
 
         try {
           window.opener.postMessage(
             {
               qxRunner: true,
               type: 'ready',
-              id: runId
+              id: currentRunId
             },
             '*'
           );
@@ -292,11 +265,23 @@
         return found || null;
       }
 
+      function isBareSpecifier(spec) {
+        spec = String(spec || '').trim();
+        if (!spec) return false;
+        if (/^(https?:|data:|blob:|javascript:|mailto:|tel:|#|\.|\/)/i.test(spec)) return false;
+        if (spec.indexOf('//') === 0) return false;
+        if (/^[a-z][a-z\d+\-.]*:/i.test(spec)) return false;
+        return true;
+      }
+
       function makeBootstrap(files, mainDir) {
-        const vfs = JSON.stringify(files).replace(/<\/script/gi, '<\\/script');
+        const vfsJson = JSON.stringify(files)
+          .replace(/<\/script/gi, '<\\/script')
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
 
         return `(function(){
-  var VFS = ${vfs};
+  var VFS = ${vfsJson};
   var MAIN_DIR = ${JSON.stringify(mainDir)};
   var URL_CACHE = {};
 
@@ -579,10 +564,16 @@
               file = findFile(files, spec, exts);
             }
 
-            if (!file) return spec;
+            if (file) {
+              const url = processModule(file);
+              return url || spec;
+            }
 
-            const url = processModule(file);
-            return url || spec;
+            if (isBareSpecifier(spec)) {
+              return 'https://esm.sh/' + spec;
+            }
+
+            return spec;
           }
 
           code = code.replace(
@@ -664,15 +655,16 @@
       async function runProject(project) {
         try {
           lastProject = project;
-          showStatus('Запуск проекта…');
+
+          if (project && project.name) {
+            document.title = project.name;
+          }
 
           const html = buildHtml(project);
           frame.srcdoc = html;
-
           showFrame();
         } catch (err) {
           console.error('[QX Runner] run failed', err);
-          showStatus('Ошибка запуска:\n' + (err && err.message ? err.message : String(err)));
         }
       }
 
@@ -680,18 +672,10 @@
         const data = e.data;
         if (!data || data.qxRunner !== true) return;
 
-        if (data.type === 'run' && data.id === runId) {
+        if (data.type === 'run' && data.id === currentRunId) {
           if (!isAllowed(e.origin)) {
-            const ok = window.confirm(
-              'Разрешить запуск проектов с этого источника?\n\n' + e.origin
-            );
-
-            if (!ok) {
-              showStatus('Источник не разрешён:\n' + e.origin);
-              return;
-            }
-
-            allowOrigin(e.origin);
+            console.warn('[QX Runner] origin blocked', e.origin);
+            return;
           }
 
           runProject(data.project || null);
@@ -703,10 +687,7 @@
       });
 
       closeBtn.addEventListener('click', () => {
-        frame.srcdoc = '';
-        frame.hidden = true;
-        bar.hidden = true;
-        showStatus('Проект закрыт.');
+        hideFrame();
       });
 
       document.addEventListener('keydown', (e) => {
@@ -715,21 +696,13 @@
         }
       });
 
-      postReady();
+      window.addEventListener('hashchange', () => {
+        updateRunId();
+        postReady();
+      });
 
-      if (!runId) {
-        showStatus(
-          'QX Runner готов.\n\n' +
-          'Открывай эту страницу из userscript-кнопки Запустить.\n' +
-          'Или добавь в URL хэш: #qx-run-test'
-        );
-      } else if (!window.opener) {
-        showStatus(
-          'Раннер открыт без opener.\n\n' +
-          'Нужно открывать его через window.open из чата,\n' +
-          'чтобы он мог получить проект через postMessage.'
-        );
-      }
+      updateRunId();
+      postReady();
     })();
   </script>
 </body>
